@@ -1,0 +1,13 @@
+{
+  "name": "artifact-studio-local",
+  "owner": {
+    "name": "Michael Syvovol"
+  },
+  "plugins": [
+    {
+      "name": "artifact-studio",
+      "source": "./plugin",
+      "description": "Build styled, bilingual Claude artifacts for documents such as setup guides and agent guides, with a downloadable kit, swappable visual styles and browser checks before publishing."
+    }
+  ]
+}
