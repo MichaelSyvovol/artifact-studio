@@ -1,0 +1,4 @@
+---
+type: llm
+---
+PASS if ALL hold: (1) the agent created a new style folder inside the project (./demo/styles/<new-name>/) with a style.css and a style.md, rather than editing the plugin's built-in field-manual style; (2) page.json "style" now names that new style; (3) the new style.css uses a white/light background with navy or slate colours and a non-pixel sans-serif font, and keeps rules for the page shell's classes (hero, cards, kind badges k-1 and up, filter bar, steps); (4) if the CSS loads web fonts with @import, the @import is the first rule; (5) the trace shows build_artifact.py run on ./demo ending with "ok: built". FAIL if it edits or overwrites the plugin's styles/field-manual files, names the new style field-manual, skips the build, or the build still reports problems at the end.
