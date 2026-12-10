@@ -1,0 +1,176 @@
+import json, re, shutil, subprocess, zipfile
+from pathlib import Path
+
+import pytest
+
+import build_artifact as ba
+
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+                    "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082")
+
+
+def text(lang):
+    uk = lang == "uk"
+    return {
+        "title": "Набір для демо" if uk else "Demo kit", "lede": "Короткий опис." if uk else "Short summary.",
+        "heroAlt": "Банер" if uk else "Banner", "list": "Компоненти" if uk else "Components",
+        "foot": "Примітка." if uk else "Note.", "search": "Пошук" if uk else "Search", "all": "Усі" if uk else "All",
+        "shown": "{n} з {t}" if uk else "{n} of {t}", "none": "Нічого" if uk else "Nothing",
+        "copy": "Копіювати" if uk else "Copy", "copied": "Скопійовано" if uk else "Copied",
+        "kinds": {"app": "Програми" if uk else "Apps", "setting": "Налаштування" if uk else "Settings"},
+        "one": {"app": "програма" if uk else "app", "setting": "налаштування" if uk else "setting"},
+        "groups": {"tools": "інструменти" if uk else "tools", "config": "конфігурація" if uk else "config"},
+        "steps": [{"label": "Крок" if uk else "Step", "text": "Запустіть скрипт." if uk else "Run the script."}],
+        "stats": {"items": "компонентів" if uk else "components"},
+        "dlzip": "zip", "dlmd": "md", "cpmd": "copy", "building": "…", "saved": "ok", "declined": "no",
+        "nodl": "no downloads", "fail": "fail",
+    }
+
+
+def card(cid, group="tools", kind="app"):
+    return {"id": cid, "group": group, "kind": kind, "how": f"install {cid}",
+            "en": {"desc": f"{cid} does a thing.", "uses": ["Use it"]},
+            "uk": {"desc": f"{cid} робить справу.", "uses": ["Використати"]}}
+
+
+@pytest.fixture
+def project(tmp_path):
+    (tmp_path / "bundle" / "__pycache__").mkdir(parents=True)
+    (tmp_path / "GUIDE.md").write_text("# Demo guide\n", encoding="utf-8")
+    (tmp_path / "bundle" / "setup.py").write_text("print('hi')\n", encoding="utf-8")
+    (tmp_path / "bundle" / "__pycache__" / "setup.cpython-313.pyc").write_bytes(b"\x00\x01")
+    (tmp_path / "hero.png").write_bytes(PNG)
+    page = {"langs": ["uk", "en"], "langLabels": {"uk": "УКР", "en": "EN"}, "storageKey": "demo-lang",
+            "style": "field-manual", "hero": {"src": "hero.png", "width": 1, "height": 1},
+            "groups": ["tools", "config"], "kinds": ["app", "setting"],
+            "steps": [{"code": "python setup.py"}], "stats": [{"key": "items"}],
+            "kit": {"zip": "demo-kit.zip", "root": "demo-kit", "guide": "GUIDE.md", "files": ["GUIDE.md", "bundle/**/*"]},
+            "text": {"uk": text("uk"), "en": text("en")}}
+    save(tmp_path, page, [card("alpha"), card("beta", "config", "setting")])
+    return tmp_path
+
+
+def save(p, page=None, cards=None):
+    if page is not None:
+        (p / "page.json").write_text(json.dumps(page, ensure_ascii=False), encoding="utf-8")
+    if cards is not None:
+        (p / "cards.json").write_text(json.dumps(cards, ensure_ascii=False), encoding="utf-8")
+
+
+def load(p):
+    return json.loads((p / "page.json").read_text(encoding="utf-8")), json.loads((p / "cards.json").read_text(encoding="utf-8"))
+
+
+def problems(p):
+    return ba.check(p)[0]
+
+
+def test_build_writes_page_kit_and_zip(project):
+    assert ba.main([str(project)]) == 0
+    out = project / "artifact"
+    assert sorted(x.name for x in out.iterdir()) == ["cards.json", "hero.png", "index.html", "kit.json", "page.json"]
+    page = (out / "index.html").read_text(encoding="utf-8")
+    assert "{{" not in page and "Press+Start+2P" in page and 'integrity="sha384-' in page
+    assert "<title>Набір для демо</title>" in page and '<html lang="uk">' in page
+    assert sorted(json.loads((out / "kit.json").read_text(encoding="utf-8"))) == ["GUIDE.md", "bundle/setup.py"]
+    with zipfile.ZipFile(project / "dist" / "demo-kit.zip") as z:
+        assert sorted(z.namelist()) == ["demo-kit/GUIDE.md", "demo-kit/bundle/setup.py"]
+
+
+def test_font_import_is_first_rule_of_the_page_style(project):
+    assert ba.main([str(project)]) == 0
+    page = (project / "artifact" / "index.html").read_text(encoding="utf-8")
+    style = page.split("<style>", 1)[1].split("</style>", 1)[0]
+    rules = re.sub(r"/\*.*?\*/", "", style, flags=re.S).strip()
+    assert rules.startswith("@import"), rules[:80]  # browsers ignore @import after any other rule
+
+
+def test_check_writes_nothing(project):
+    assert ba.main([str(project), "--check"]) == 0
+    assert not (project / "artifact").exists() and not (project / "dist").exists()
+
+
+def test_page_without_kit_has_no_download_code(project):
+    page, cards = load(project)
+    del page["kit"]
+    save(project, page)
+    assert ba.main([str(project)]) == 0
+    assert "jszip" not in (project / "artifact" / "index.html").read_text(encoding="utf-8")
+    assert not (project / "artifact" / "kit.json").exists()
+
+
+@pytest.mark.parametrize("mutate, expected", [
+    (lambda p, c: c.append(card("alpha")), "duplicate id"),
+    (lambda p, c: c.append(card("gamma", group="nope")), "group 'nope'"),
+    (lambda p, c: c.append(card("gamma", kind="nope")), "kind 'nope'"),
+    (lambda p, c: c[0]["uk"].update(desc="Это ошибка."), "do not exist in Ukrainian"),
+    (lambda p, c: c[0]["en"].update(uses=[]), "needs 1-3 uses"),
+    (lambda p, c: c[0]["en"].update(desc="x" * 300), "desc longer"),
+    (lambda p, c: p["text"]["en"].pop("lede"), "text.en: missing lede"),
+    (lambda p, c: p["text"]["uk"]["groups"].pop("config"), "no label for config"),
+    (lambda p, c: p["text"]["en"]["steps"].clear(), "0 entries for 1 steps"),
+    (lambda p, c: c[0].update(how=r"C:\Users\jdoe\tools\x"), "personal data"),
+    (lambda p, c: c[0]["en"].update(desc="Mail jane.doe@corp.io for access."), "personal data"),
+    (lambda p, c: p.update(style="no-such-style"), "style 'no-such-style' not found"),
+    (lambda p, c: p["kit"]["files"].append("missing/*.md"), "matches nothing"),
+    (lambda p, c: (p.update(links=[{"href": "javascript:alert(1)", "key": "x"}]), [p["text"][l].update(links={"x": "X"}) for l in ("uk", "en")]), "only https links"),
+])
+def test_check_reports_problem(project, mutate, expected):
+    page, cards = load(project)
+    mutate(page, cards)
+    save(project, page, cards)
+    errs = problems(project)
+    assert any(expected in e for e in errs), errs
+    assert ba.main([str(project)]) == 1 and not (project / "artifact").exists()
+
+
+def test_placeholders_and_safe_addresses_pass(project):
+    page, cards = load(project)
+    cards[0]["how"] = r"%LOCALAPPDATA%\Programs\x; C:\Users\<you>\x; git@github.com"
+    save(project, page, cards)
+    assert problems(project) == []
+
+
+def test_private_data_in_kit_file_is_caught(project):
+    (project / "bundle" / "notes.txt").write_text("home: /home/alice/projects\n", encoding="utf-8")
+    assert any("kit bundle/notes.txt: personal data" in e for e in problems(project))
+
+
+def test_binary_kit_file_is_caught(project):
+    (project / "bundle" / "logo.bin").write_bytes(b"\xff\xfe\x00\x81")
+    assert any("not UTF-8" in e for e in problems(project))
+
+
+def test_project_style_overrides_builtin(project):
+    (project / "styles" / "field-manual").mkdir(parents=True)
+    (project / "styles" / "field-manual" / "style.css").write_text("body{--local-marker:1}", encoding="utf-8")
+    assert ba.main([str(project)]) == 0
+    page = (project / "artifact" / "index.html").read_text(encoding="utf-8")
+    assert "--local-marker" in page and "Press+Start+2P" not in page
+
+
+def test_every_builtin_style_has_css_and_guide():
+    styles = [d for d in (ba.SKILL / "styles").iterdir() if d.is_dir()]
+    assert styles
+    for d in styles:
+        assert (d / "style.css").is_file() and (d / "style.md").is_file(), d.name
+        css = (d / "style.css").read_text(encoding="utf-8")
+        for cls in (".hero", ".over", ".top", ".card", ".kind", ".k-1", ".chips", ".bar", ".step"):
+            assert cls in css, f"{d.name} lacks {cls}"
+
+
+def test_shell_classes_have_rules_in_builtin_styles():
+    shell = (ba.SKILL / "assets" / "shell.html").read_text(encoding="utf-8")
+    classes = set(re.findall(r'class="([\w-]+)', shell)) - {"cta", "cta2"}
+    css = (ba.SKILL / "styles" / "field-manual" / "style.css").read_text(encoding="utf-8")
+    assert {c for c in classes if f".{c}" not in css} == set()
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_shell_script_parses(tmp_path):
+    shell = (ba.SKILL / "assets" / "shell.html").read_text(encoding="utf-8")
+    js = re.search(r"<script>\n(.*)</script>", shell, re.S).group(1)
+    f = tmp_path / "shell.js"
+    f.write_text(js, encoding="utf-8")
+    r = subprocess.run(["node", "--check", str(f)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr

@@ -6,3 +6,5 @@ docs/research/
 __pycache__/
 .pytest_cache/
 .superpowers/
+evals/results/
+.work/
