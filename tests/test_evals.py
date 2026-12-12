@@ -1,4 +1,4 @@
-import importlib.util, json, shutil, subprocess
+import importlib.util, json, shutil, subprocess, sys
 from pathlib import Path
 
 import pytest
@@ -50,3 +50,32 @@ def test_style_case_scaffold_is_a_clean_project(tmp_path):
     demo = scaffold("new-style-is-local", tmp_path) / "demo"
     assert ba.check(demo)[0] == []
     assert json.loads((demo / "page.json").read_text(encoding="utf-8"))["style"] == "field-manual"
+
+
+@pytest.mark.parametrize("args, ok", [
+    ([], False),
+    (["--case", "x"], False),
+    (["--max-cost-usd"], False),
+    (["--max-cost-usd="], False),
+    (["--max-cost-usd", "--case", "x"], False),
+    (["--max-cost-usd", "5"], True),
+    (["--case", "x", "--max-cost-usd=2.5"], True),
+])
+def test_cost_cap_is_detected(args, ok):
+    assert run.has_cost_cap(args) is ok
+
+
+def test_run_without_cost_cap_starts_nothing(monkeypatch, capsys):
+    def boom(*a, **k):
+        raise AssertionError("eval run started without --max-cost-usd")
+    monkeypatch.setattr(run.subprocess, "call", boom)
+    monkeypatch.setattr(run, "stage", boom)
+    assert run.main([]) != 0
+    assert "--max-cost-usd" in capsys.readouterr().err
+
+
+def test_bare_script_refuses_before_claude(tmp_path):
+    env = {"PATH": str(tmp_path)}  # no claude on PATH: the guard must exit before any lookup
+    r = subprocess.run([sys.executable, "-I", str(EVALS / "run.py")], capture_output=True, text=True, env=env, cwd=tmp_path)
+    assert r.returncode != 0 and "--max-cost-usd" in r.stderr, r
+    assert "Traceback" not in r.stderr and r.stdout == ""

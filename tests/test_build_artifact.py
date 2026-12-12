@@ -1,4 +1,4 @@
-import json, re, shutil, subprocess, zipfile
+import json, os, re, shutil, subprocess, zipfile
 from pathlib import Path
 
 import pytest
@@ -114,6 +114,16 @@ def test_page_without_kit_has_no_download_code(project):
     (lambda p, c: p.update(style="no-such-style"), "style 'no-such-style' not found"),
     (lambda p, c: p["kit"]["files"].append("missing/*.md"), "matches nothing"),
     (lambda p, c: (p.update(links=[{"href": "javascript:alert(1)", "key": "x"}]), [p["text"][l].update(links={"x": "X"}) for l in ("uk", "en")]), "only https links"),
+    (lambda p, c: p["kit"].update(zip="../../out/evil.zip"), "kit.zip: unsafe name"),
+    (lambda p, c: p["kit"].update(zip=".hidden.zip"), "kit.zip: unsafe name"),
+    (lambda p, c: p["kit"].update(root="../../../escape"), "kit.root: unsafe name"),
+    (lambda p, c: p["kit"].update(root="a/b"), "kit.root: unsafe name"),
+    (lambda p, c: p.update(style="/tmp/x"), "style: unsafe name"),
+    (lambda p, c: p.update(style="../styles/x"), "style: unsafe name"),
+    (lambda p, c: p["hero"].update(width='1" onerror="alert(1)'), "hero.width is not a whole number"),
+    (lambda p, c: p["hero"].update(height=1.5), "hero.height is not a whole number"),
+    (lambda p, c: (p.update(langs=['uk" onload="x', "en"]), p["text"].update({'uk" onload="x': p["text"]["uk"]}),
+                   [x.update({'uk" onload="x': x["uk"]}) for x in c]), "not a language code"),
 ])
 def test_check_reports_problem(project, mutate, expected):
     page, cards = load(project)
@@ -122,6 +132,91 @@ def test_check_reports_problem(project, mutate, expected):
     errs = problems(project)
     assert any(expected in e for e in errs), errs
     assert ba.main([str(project)]) == 1 and not (project / "artifact").exists()
+
+
+@pytest.fixture
+def outside(tmp_path_factory):
+    d = tmp_path_factory.mktemp("outside")
+    (d / "secret.txt").write_text("outside secret\n", encoding="utf-8")
+    (d / "x.png").write_bytes(PNG)
+    return d
+
+
+def refused(project, expected):
+    errs = problems(project)
+    assert any(expected in e for e in errs), errs
+    assert ba.main([str(project)]) == 1
+    assert not (project / "artifact").exists() and not (project / "dist").exists()
+
+
+@pytest.mark.parametrize("src, expected", [
+    (lambda p, o: os.path.relpath(o / "x.png", p), "has '..' parts"),
+    (lambda p, o: str(o / "x.png"), "is an absolute path"),
+])
+def test_hero_outside_project_is_refused(project, outside, src, expected):
+    page, _ = load(project)
+    page["hero"]["src"] = src(project, outside)
+    save(project, page)
+    refused(project, expected)
+
+
+@pytest.mark.parametrize("pattern, expected", [
+    (lambda o: f"../{o.name}/*.txt", "has '..' parts"),
+    (lambda o: str(o / "*.txt"), "is an absolute path"),
+])
+def test_kit_pattern_outside_project_is_refused(project, outside, pattern, expected):
+    page, _ = load(project)
+    page["kit"]["files"].append(pattern(outside))
+    save(project, page)
+    refused(project, expected)
+
+
+def symlink(link, target):
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not available")
+
+
+def test_kit_glob_through_symlinked_dir_is_refused(project, outside):
+    symlink(project / "linked", outside)
+    page, _ = load(project)
+    page["kit"]["files"].append("linked/*.txt")
+    save(project, page)
+    refused(project, "resolves outside the project")
+
+
+def test_kit_file_symlinked_outside_is_refused(project, outside):
+    symlink(project / "bundle" / "leak.txt", outside / "secret.txt")
+    refused(project, "kit file bundle/leak.txt resolves outside the project")
+
+
+def test_hero_symlinked_outside_is_refused(project, outside):
+    (project / "hero.png").unlink()
+    symlink(project / "hero.png", outside / "x.png")
+    refused(project, "resolves outside the project")
+
+
+def test_style_css_cannot_close_the_style_tag(project):
+    (project / "styles" / "local").mkdir(parents=True)
+    (project / "styles" / "local" / "style.css").write_text("body{}</STYLE><script>alert(1)</script>", encoding="utf-8")
+    page, _ = load(project)
+    page["style"] = "local"
+    save(project, page)
+    refused(project, "must not contain '</style'")
+
+
+def test_shell_values_are_escaped_and_filled_in_one_pass(project):
+    page, _ = load(project)
+    page["text"]["uk"]["title"] = 'Набір "{{HERO_W}}" <b>'
+    page["searchMeta"] = '{{STYLE}}" onfocus="x'
+    page["hero"].update(width="640", height=320)
+    save(project, page)
+    assert ba.main([str(project)]) == 0
+    html = (project / "artifact" / "index.html").read_text(encoding="utf-8")
+    assert "<title>Набір &quot;{{HERO_W}}&quot; &lt;b&gt;</title>" in html
+    assert '<meta name="claude:search" content="{{STYLE}}&quot; onfocus=&quot;x">' in html
+    assert 'width="640" height="320"' in html and '<html lang="uk">' in html
 
 
 def test_placeholders_and_safe_addresses_pass(project):

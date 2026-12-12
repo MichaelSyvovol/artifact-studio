@@ -1,4 +1,4 @@
-"""Run the plugin eval suite: python evals/run.py [extra `claude plugin eval` options]
+"""Run the plugin eval suite: python evals/run.py --max-cost-usd N [extra `claude plugin eval` options]
 
 `claude plugin eval` only reads cases from inside the plugin directory, and the
 repo keeps evals out of plugin/ so they never ship. This stages a temporary copy
@@ -27,8 +27,22 @@ def command(staged, out, extra):
     return ["claude", "plugin", "eval", str(staged), "--output-dir", str(out), *DEFAULT_ARGS, *extra]
 
 
+def has_cost_cap(args):
+    """True if args set a spend cap: `--max-cost-usd N` or `--max-cost-usd=N`."""
+    for i, a in enumerate(args):
+        if a == "--max-cost-usd" and i + 1 < len(args) and args[i + 1] and not args[i + 1].startswith("-"):
+            return True
+        if a.startswith("--max-cost-usd=") and a.split("=", 1)[1]:
+            return True
+    return False
+
+
 def main(argv=None):
     extra = sys.argv[1:] if argv is None else argv
+    if not has_cost_cap(extra):
+        print("refusing to run: every eval run costs real usage, so pass a spend cap, "
+              "e.g. python evals/run.py --max-cost-usd 5", file=sys.stderr)
+        return 2
     out = ROOT / "evals" / "results" / time.strftime("%Y%m%d-%H%M%S")
     with tempfile.TemporaryDirectory() as tmp:
         staged = stage(Path(tmp) / "artifact-studio")
