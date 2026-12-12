@@ -1,5 +1,6 @@
 {
   "name": "artifact-studio",
+  "version": "0.1.0",
   "description": "Build styled, bilingual Claude artifacts for documents such as setup guides and agent guides, with a downloadable kit, swappable visual styles and browser checks before publishing.",
   "license": "MIT",
   "author": {
