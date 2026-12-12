@@ -25,6 +25,9 @@ HOME = re.compile(r"(?:[A-Za-z]:[\\/]+Users[\\/]+|/home/|/Users/)(?![<%{$]|Publi
 EMAIL_OK = re.compile(r"@(?:example\.(?:com|org|net)|anthropic\.com|users\.noreply\.github\.com)$|^(?:t@t\.t|git@github\.com)$")
 RU_ONLY = re.compile(r"[ыэъёЫЭЪЁ]")
 CYR = re.compile(r"[А-Яа-яІіЇїЄєҐґ]")
+SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # one path part: no slashes, no leading dot
+LANG = re.compile(r"[a-z]{2,3}(?:-[A-Za-z0-9]+)*")
+PLACEHOLDER = re.compile(r"\{\{([A-Z_]+)\}\}")
 
 
 def strings(obj):
@@ -43,17 +46,57 @@ def private_hits(text):
     return hits + [m.group(0) for m in HOME.finditer(text)]
 
 
+def is_inside(project, path):
+    """True if path, with symlinks resolved, lies inside the project folder."""
+    return path.resolve().is_relative_to(project.resolve())
+
+
+def outside_reason(project, rel):
+    """Why a project-relative path or pattern may point outside the project, or None."""
+    if not isinstance(rel, str) or not rel:
+        return "is not a non-empty string"
+    parts = Path(rel)
+    if parts.is_absolute() or rel.startswith(("/", "\\")) or re.match(r"[A-Za-z]:", rel):
+        return "is an absolute path"
+    if ".." in parts.parts or ".." in re.split(r"[\\/]", rel):
+        return "has '..' parts"
+    if not is_inside(project, project / rel):
+        return "resolves outside the project"
+    return None
+
+
 def kit_files(project, patterns):
-    out = {}
+    """Return ({relative path: file}, problems) for the kit patterns."""
+    out, errs = {}, []
     for pat in patterns:
+        why = outside_reason(project, pat)
+        if why:
+            errs.append(f"kit pattern {pat!r} {why}")
+            continue
         found = sorted(p for p in project.glob(pat) if p.is_file())
         if not found:
-            raise FileNotFoundError(f"kit pattern matches nothing: {pat}")
+            errs.append(f"kit pattern matches nothing: {pat}")
         for p in found:
             rel = p.relative_to(project).as_posix()
-            if not any(fnmatch.fnmatch(rel, s) for s in SKIP):
-                out[rel] = p
-    return out
+            if any(fnmatch.fnmatch(rel, s) for s in SKIP):
+                continue
+            if not is_inside(project, p):
+                errs.append(f"kit file {rel} resolves outside the project")
+                continue
+            out[rel] = p
+    return out, errs
+
+
+def hero_size(hero, key, default):
+    """The hero width or height as an int, or None if it is not a whole number."""
+    v = hero.get(key, default)
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, str) and re.fullmatch(r"[0-9]+", v):
+        return int(v)
+    return None
 
 
 def check(project):
@@ -65,8 +108,14 @@ def check(project):
     except (OSError, ValueError) as e:
         return [f"cannot read page.json/cards.json: {e}"], None, None, {}
     langs = page.get("langs") or []
+    if not isinstance(langs, list):
+        errs.append("page.json: langs is not a list")
+        langs = []
     if not langs:
         errs.append("page.json: langs is empty")
+    bad_langs = [l for l in langs if not isinstance(l, str) or not LANG.fullmatch(l)]
+    errs += [f"page.json langs: not a language code: {l!r}" for l in bad_langs]
+    langs = [l for l in langs if l not in bad_langs]
     for key in ("groups", "kinds", "style", "hero", "storageKey"):
         if not page.get(key):
             errs.append(f"page.json: missing {key}")
@@ -120,26 +169,42 @@ def check(project):
             errs.append(f"uk text has letters that do not exist in Ukrainian: {sorted(set(RU_ONLY.findall(uk)))}")
     for name, obj in (("page.json", page), ("cards.json", cards)):
         errs += [f"{name}: personal data? {h}" for s in strings(obj) for h in private_hits(s)]
-    hero = project / page.get("hero", {}).get("src", "")
-    if not hero.is_file():
-        errs.append(f"hero image not found: {hero.name or '(none)'}")
+    hero = page.get("hero") if isinstance(page.get("hero"), dict) else {}
+    src = hero.get("src", "")
+    why = outside_reason(project, src) if src else None
+    if not src:
+        errs.append("hero image not found: (none)")
+    elif why:
+        errs.append(f"page.json hero.src {src!r} {why}")
+    elif not (project / src).is_file():
+        errs.append(f"hero image not found: {Path(src).name}")
+    for key, default in (("width", 1600), ("height", 800)):
+        if hero_size(hero, key, default) is None:
+            errs.append(f"page.json hero.{key} is not a whole number: {hero.get(key)!r}")
     style = page.get("style", "")
-    if style and not (find_style(project, style) / "style.css").is_file():
-        errs.append(f"style {style!r} not found in {project / 'styles'} or {SKILL / 'styles'}")
+    if style and not (isinstance(style, str) and SAFE_NAME.fullmatch(style)):
+        errs.append(f"page.json style: unsafe name {style!r} (letters, digits, '.', '_', '-'; no slashes)")
+    elif style:
+        css = find_style(project, style) / "style.css"
+        if not css.is_file():
+            errs.append(f"style {style!r} not found in {project / 'styles'} or {SKILL / 'styles'}")
+        elif "</style" in css.read_text(encoding="utf-8").lower():
+            errs.append(f"style {style!r}: style.css must not contain '</style'")
     kit = {}
     if page.get("kit"):
         k = page["kit"]
         errs += [f"page.json kit: missing {x}" for x in ("zip", "root", "guide", "files") if not k.get(x)]
-        try:
-            for rel, p in kit_files(project, k.get("files", [])).items():
-                try:
-                    kit[rel] = p.read_text(encoding="utf-8")
-                except UnicodeDecodeError:
-                    errs.append(f"kit file is not UTF-8 text: {rel}")
-                    continue
-                errs += [f"kit {rel}: personal data? {h}" for h in private_hits(kit[rel])]
-        except FileNotFoundError as e:
-            errs.append(str(e))
+        errs += [f"page.json kit.{x}: unsafe name {k[x]!r} (letters, digits, '.', '_', '-'; no slashes)"
+                 for x in ("zip", "root") if k.get(x) and not (isinstance(k[x], str) and SAFE_NAME.fullmatch(k[x]))]
+        files, file_errs = kit_files(project, k.get("files", []))
+        errs += file_errs
+        for rel, p in files.items():
+            try:
+                kit[rel] = p.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                errs.append(f"kit file is not UTF-8 text: {rel}")
+                continue
+            errs += [f"kit {rel}: personal data? {h}" for h in private_hits(kit[rel])]
         if k.get("guide") and k["guide"] not in kit:
             errs.append(f"kit guide {k['guide']} is not among the kit files")
     return errs, page, cards, kit
@@ -153,19 +218,20 @@ def find_style(project, name):
 def render(page, style_css):
     first = page["text"][page["langs"][0]]
     hero = page["hero"]
+    attr = lambda v: html.escape(str(v), quote=True)  # every value below lands in text or an attribute
     values = {
-        "LANG": page["langs"][0], "TITLE": html.escape(first["title"]),
-        "SEARCH": html.escape(page.get("searchMeta", first["lede"])),
-        "STYLE": style_css, "JSZIP": JSZIP if page.get("kit") else "",
-        "HERO_SRC": html.escape(Path(hero["src"]).name), "HERO_W": str(hero.get("width", 1600)), "HERO_H": str(hero.get("height", 800)),
+        "LANG": attr(page["langs"][0]), "TITLE": attr(first["title"]),
+        "SEARCH": attr(page.get("searchMeta", first["lede"])),
+        "STYLE": style_css, "JSZIP": JSZIP if page.get("kit") else "",  # raw CSS (check refuses '</style') and a fixed tag
+        "HERO_SRC": attr(Path(hero["src"]).name),
+        "HERO_W": attr(int(hero_size(hero, "width", 1600))), "HERO_H": attr(int(hero_size(hero, "height", 800))),
     }
-    out = (SKILL / "assets" / "shell.html").read_text(encoding="utf-8")
-    for k, v in values.items():
-        out = out.replace("{{" + k + "}}", v)
-    left = re.findall(r"\{\{[A-Z_]+\}\}", out)
+    shell = (SKILL / "assets" / "shell.html").read_text(encoding="utf-8")
+    left = sorted(set(PLACEHOLDER.findall(shell)) - set(values))
     if left:
         raise ValueError(f"unfilled shell placeholders: {left}")
-    return out
+    # One pass: a value that contains {{NAME}} is never expanded again.
+    return PLACEHOLDER.sub(lambda m: values[m.group(1)], shell)
 
 
 def build(project):
