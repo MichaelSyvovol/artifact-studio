@@ -6,7 +6,6 @@
 ### Features
 
 * add doc-artifact skill with builder, field-manual style, tests and evals ([45c7eae](https://github.com/MichaelSyvovol/artifact-studio/commit/45c7eae2bbb4db000d4d031387a65bc494543e93))
-* add doc-artifact skill with builder, field-manual style, tests and evals ([52f4ade](https://github.com/MichaelSyvovol/artifact-studio/commit/52f4ade453c03a52a01416d9ccec4d4082ada6b1))
 
 
 ### Bug Fixes
