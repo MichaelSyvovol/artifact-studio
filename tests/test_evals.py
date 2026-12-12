@@ -1,4 +1,4 @@
-import importlib.util, json, shutil, subprocess, sys
+import importlib.util, json, os, shutil, subprocess, sys
 from pathlib import Path
 
 import pytest
@@ -76,6 +76,8 @@ def test_run_without_cost_cap_starts_nothing(monkeypatch, capsys):
 
 def test_bare_script_refuses_before_claude(tmp_path):
     env = {"PATH": str(tmp_path)}  # no claude on PATH: the guard must exit before any lookup
+    if "SYSTEMROOT" in os.environ:
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]  # Windows Python cannot start without it
     r = subprocess.run([sys.executable, "-I", str(EVALS / "run.py")], capture_output=True, text=True, env=env, cwd=tmp_path)
     assert r.returncode != 0 and "--max-cost-usd" in r.stderr, r
     assert "Traceback" not in r.stderr and r.stdout == ""
