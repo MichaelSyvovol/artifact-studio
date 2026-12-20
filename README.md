@@ -1,5 +1,7 @@
 # artifact-studio
 
+![artifact-studio banner](assets/github-social-preview.jpg)
+
 [![ci](https://github.com/MichaelSyvovol/artifact-studio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/MichaelSyvovol/artifact-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-D97757)
