@@ -13,8 +13,7 @@
       ],
       "include-component-in-tag": true,
       "component": "artifact-studio",
-      "tag-separator": "--",
-      "release-as": "0.1.0"
+      "tag-separator": "--"
     }
   }
 }
