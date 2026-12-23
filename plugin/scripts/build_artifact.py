@@ -2,10 +2,11 @@
 
     python build_artifact.py <project> [--check]
 
-<project> holds page.json, cards.json, the hero image and the kit files that
-page.json lists. The build writes <project>/artifact/ (index.html, page.json,
-cards.json, kit.json, hero) and <project>/dist/<kit zip>. --check validates
-only and writes nothing. Exit 1 on any problem; every problem is printed.
+<project> holds page.json, cards.json, the optional hero image and the kit
+files that page.json lists. The build writes <project>/artifact/ (index.html,
+page.json, cards.json, kit.json, hero) and <project>/dist/<kit zip>. Without
+page.json hero the page opens with a plain title header instead of a banner.
+--check validates only and writes nothing. Exit 1 on any problem; every problem is printed.
 """
 import argparse, fnmatch, html, json, re, shutil, sys, zipfile
 from pathlib import Path
@@ -14,7 +15,7 @@ SKILL = Path(__file__).resolve().parent.parent / "skills" / "doc-artifact"
 JSZIP = ('<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" '
          'integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" '
          'crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>')
-TEXT_KEYS = ["title", "lede", "heroAlt", "list", "foot", "search", "all", "shown", "none", "copy", "copied",
+TEXT_KEYS = ["title", "lede", "list", "foot", "search", "all", "shown", "none", "copy", "copied",
              "kinds", "one", "groups", "steps", "stats"]
 KIT_KEYS = ["dlzip", "dlmd", "cpmd", "building", "saved", "declined", "nodl", "fail"]
 SKIP = ["__pycache__/*", "*/__pycache__/*", "*.pyc", "*.bak-*", ".DS_Store", "*/.DS_Store"]
@@ -116,7 +117,7 @@ def check(project):
     bad_langs = [l for l in langs if not isinstance(l, str) or not LANG.fullmatch(l)]
     errs += [f"page.json langs: not a language code: {l!r}" for l in bad_langs]
     langs = [l for l in langs if l not in bad_langs]
-    for key in ("groups", "kinds", "style", "hero", "storageKey"):
+    for key in ("groups", "kinds", "style", "storageKey"):
         if not page.get(key):
             errs.append(f"page.json: missing {key}")
     groups, kinds = page.get("groups", []), page.get("kinds", [])
@@ -126,7 +127,8 @@ def check(project):
         if not isinstance(t, dict):
             errs.append(f"page.json: no text for language {lang}")
             continue
-        need = TEXT_KEYS + (KIT_KEYS if page.get("kit") else []) + (["first"] if page.get("featured") else [])
+        need = (TEXT_KEYS + (["heroAlt"] if "hero" in page else []) + (KIT_KEYS if page.get("kit") else [])
+                + (["first"] if page.get("featured") else []))
         errs += [f"page.json text.{lang}: missing {k}" for k in need if k not in t]
         for k, keys in (("kinds", kinds), ("one", kinds), ("groups", groups), ("topics", topics)):
             errs += [f"page.json text.{lang}.{k}: no label for {x}" for x in keys if x not in t.get(k, {})]
@@ -137,6 +139,7 @@ def check(project):
                      if not str(l.get("href", "")).startswith("https://")]
         if len(t.get("steps", [])) != len(page.get("steps", [])):
             errs.append(f"page.json text.{lang}.steps: {len(t.get('steps', []))} entries for {len(page.get('steps', []))} steps")
+    errs += compare_problems(page, langs)
     seen = set()
     for n, c in enumerate(cards):
         cid = c.get("id") or f"#{n}"
@@ -149,6 +152,9 @@ def check(project):
             errs.append(f"card {cid}: kind {c.get('kind')!r} is not in page.json kinds")
         if len(c.get("how", "")) > LIMITS["how"]:
             errs.append(f"card {cid}: how longer than {LIMITS['how']} characters")
+        titled = [l for l in langs if isinstance(c.get(l), dict) and c[l].get("title")]
+        if titled and len(titled) < len(langs):
+            errs.append(f"card {cid}: title is missing in: {', '.join(l for l in langs if l not in titled)}")
         for lang in langs:
             b = c.get(lang)
             if not isinstance(b, dict) or not b.get("desc") or not isinstance(b.get("uses"), list):
@@ -169,18 +175,7 @@ def check(project):
             errs.append(f"uk text has letters that do not exist in Ukrainian: {sorted(set(RU_ONLY.findall(uk)))}")
     for name, obj in (("page.json", page), ("cards.json", cards)):
         errs += [f"{name}: personal data? {h}" for s in strings(obj) for h in private_hits(s)]
-    hero = page.get("hero") if isinstance(page.get("hero"), dict) else {}
-    src = hero.get("src", "")
-    why = outside_reason(project, src) if src else None
-    if not src:
-        errs.append("hero image not found: (none)")
-    elif why:
-        errs.append(f"page.json hero.src {src!r} {why}")
-    elif not (project / src).is_file():
-        errs.append(f"hero image not found: {Path(src).name}")
-    for key, default in (("width", 1600), ("height", 800)):
-        if hero_size(hero, key, default) is None:
-            errs.append(f"page.json hero.{key} is not a whole number: {hero.get(key)!r}")
+    errs += hero_problems(project, page)
     style = page.get("style", "")
     if style and not (isinstance(style, str) and SAFE_NAME.fullmatch(style)):
         errs.append(f"page.json style: unsafe name {style!r} (letters, digits, '.', '_', '-'; no slashes)")
@@ -210,6 +205,53 @@ def check(project):
     return errs, page, cards, kit
 
 
+def compare_problems(page, langs):
+    """Problems with the optional comparison table, text.<lang>.compare."""
+    text = page.get("text", {})
+    tables = {l: text[l]["compare"] for l in langs if isinstance(text.get(l), dict) and "compare" in text[l]}
+    if not tables:
+        return []
+    errs, sizes = [f"compare is missing in: {l}" for l in langs if l not in tables], set()
+    for lang, t in tables.items():
+        at = f"page.json text.{lang}.compare"
+        if not isinstance(t, dict):
+            errs.append(f"{at}: not an object")
+            continue
+        if not t.get("title"):
+            errs.append(f"{at}: missing title")
+        head, rows = t.get("head") or [], t.get("rows") or []
+        if len(head) < 3:
+            errs.append(f"{at}: head needs a criterion column and at least two options")
+        if not rows:
+            errs.append(f"{at}: no rows")
+        errs += [f"{at}: row {n} has {len(r)} cells, head has {len(head)}" for n, r in enumerate(rows, 1) if len(r) != len(head)]
+        sizes.add((len(head), len(rows)))
+    if len(sizes) > 1:
+        errs.append("compare tables differ in size between languages")
+    return errs
+
+
+def hero_problems(project, page):
+    """Problems with page.json hero; a page without the key has no banner and none."""
+    if "hero" not in page:
+        return []
+    hero = page["hero"]
+    if not isinstance(hero, dict):
+        return ["page.json: hero is not an object (leave the key out for a page without a banner)"]
+    errs, src = [], hero.get("src", "")
+    why = outside_reason(project, src) if src else None
+    if not src:
+        errs.append("hero image not found: (none)")
+    elif why:
+        errs.append(f"page.json hero.src {src!r} {why}")
+    elif not (project / src).is_file():
+        errs.append(f"hero image not found: {Path(src).name}")
+    for key, default in (("width", 1600), ("height", 800)):
+        if hero_size(hero, key, default) is None:
+            errs.append(f"page.json hero.{key} is not a whole number: {hero.get(key)!r}")
+    return errs
+
+
 def find_style(project, name):
     local = project / "styles" / name
     return local if local.is_dir() else SKILL / "styles" / name
@@ -217,14 +259,16 @@ def find_style(project, name):
 
 def render(page, style_css):
     first = page["text"][page["langs"][0]]
-    hero = page["hero"]
+    hero = page.get("hero")
     attr = lambda v: html.escape(str(v), quote=True)  # every value below lands in text or an attribute
+    img = (f'<img id="hero-img" src="{attr(Path(hero["src"]).name)}" alt="" '
+           f'width="{attr(int(hero_size(hero, "width", 1600)))}" height="{attr(int(hero_size(hero, "height", 800)))}">'
+           if hero else "")
     values = {
         "LANG": attr(page["langs"][0]), "TITLE": attr(first["title"]),
         "SEARCH": attr(page.get("searchMeta", first["lede"])),
         "STYLE": style_css, "JSZIP": JSZIP if page.get("kit") else "",  # raw CSS (check refuses '</style') and a fixed tag
-        "HERO_SRC": attr(Path(hero["src"]).name),
-        "HERO_W": attr(int(hero_size(hero, "width", 1600))), "HERO_H": attr(int(hero_size(hero, "height", 800))),
+        "HERO_PLAIN": "" if hero else " plain", "HERO_IMG": img,  # built from escaped values only
     }
     shell = (SKILL / "assets" / "shell.html").read_text(encoding="utf-8")
     left = sorted(set(PLACEHOLDER.findall(shell)) - set(values))
@@ -244,7 +288,8 @@ def build(project):
     (out / "index.html").write_text(render(page, css), encoding="utf-8")
     for name, obj in (("page.json", page), ("cards.json", cards)):
         (out / name).write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")
-    shutil.copy2(project / page["hero"]["src"], out / Path(page["hero"]["src"]).name)
+    if "hero" in page:
+        shutil.copy2(project / page["hero"]["src"], out / Path(page["hero"]["src"]).name)
     if kit:
         (out / "kit.json").write_text(json.dumps(kit, ensure_ascii=False), encoding="utf-8")
         dist.mkdir(exist_ok=True)

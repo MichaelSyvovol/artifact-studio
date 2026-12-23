@@ -8,12 +8,13 @@
 <style>
 {{STYLE}}
 [hidden]{display:none!important}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 </style>
 {{JSZIP}}
 </head>
 <body>
-<section class="hero">
-  <img id="hero-img" src="{{HERO_SRC}}" alt="" width="{{HERO_W}}" height="{{HERO_H}}">
+<section class="hero{{HERO_PLAIN}}">
+  {{HERO_IMG}}
   <div class="top" role="group" aria-label="Language" id="langs"></div>
   <div class="over">
     <h1 data-t="title"></h1>
@@ -31,6 +32,8 @@
   <div class="steps" id="steps"></div>
   <div class="stats" id="stats"></div>
 </div></section>
+
+<section class="band" id="compare" hidden><div class="wrap" id="compare-box"></div></section>
 
 <nav class="bar" aria-label="Filter"><div class="wrap">
   <div class="row">
@@ -61,13 +64,17 @@ const T=()=>P.text[lang];
 function apply(){
   if(!P)return;const t=T();document.documentElement.lang=lang;document.title=t.title;
   document.querySelectorAll("[data-t]").forEach(el=>{const v=t[el.dataset.t];if(typeof v==="string")el.textContent=v});
-  $("#hero-img").alt=t.heroAlt||"";
+  const img=$("#hero-img");if(img)img.alt=t.heroAlt||"";
   $("#q").placeholder=t.search;$("#q").setAttribute("aria-label",t.search);
   document.querySelectorAll("#langs button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.l===lang));
   $("#steps").innerHTML=(P.steps||[]).map((s,n)=>{const x=(t.steps||[])[n]||{};return `<div class="step pxbox"><b>${esc(x.label)}</b><span>${esc(x.text)}</span>${s.code?`<pre>${esc(s.code)}</pre>`:""}</div>`}).join("");
   $("#steps-band").hidden=!(P.steps||[]).length;
   $("#links").innerHTML=(P.links||[]).map(l=>`<a href="${esc(l.href)}">${esc((t.links||{})[l.key]||l.href)}</a>`).join(" · ");
-  renderFilters();render();stats();
+  renderFilters();render();stats();compare(t.compare);
+}
+function compare(c){
+  $("#compare").hidden=!c;if(!c)return;
+  $("#compare-box").innerHTML=`<h2>${esc(c.title)}</h2>${c.note?`<p class="meta">${esc(c.note)}</p>`:""}<table class="cmp"><thead><tr>${c.head.map(h=>h?`<th scope="col">${esc(h)}</th>`:"<td></td>").join("")}</tr></thead><tbody>${c.rows.map(r=>`<tr>${r.map((x,n)=>n?`<td data-h="${esc(c.head[n])}">${esc(x)}</td>`:`<th scope="row">${esc(x)}</th>`).join("")}</tr>`).join("")}</tbody></table>`;
 }
 function stats(){
   const t=T();
@@ -94,10 +101,10 @@ function match(i){
 function render(){
   if(!items.length)return;
   const t=T(),q=$("#q").value.trim().toLowerCase();
-  const list=items.filter(i=>match(i)&&(!q||[i.id,i.how,i.group,...P.langs.flatMap(l=>[i[l].desc,...i[l].uses])].join(" ").toLowerCase().includes(q)));
+  const list=items.filter(i=>match(i)&&(!q||[i.id,i.title,i.how,i.group,...P.langs.flatMap(l=>[i[l].title,i[l].desc,...i[l].uses])].join(" ").toLowerCase().includes(q)));
   $("#count").textContent=t.shown.replace("{n}",list.length).replace("{t}",items.length);
   $("#grid").innerHTML=list.length?list.map(i=>{const b=i[lang],first=i.id===P.featured,k=P.kinds.indexOf(i.kind)%8+1;
-    return `<article class="card pxbox${first?" first":""}"><header><div><div class="grp">${esc(label(i.group))}</div><h3>${esc(i.title||i.id)}</h3></div><span class="kind k-${k}">${esc((t.one[i.kind]||i.kind).toUpperCase())}</span></header>${first?`<div class="flag">★ ${esc(t.first||"")}</div>`:""}${i.how?`<div class="inv"><code>${esc(i.how)}</code><button data-copy="${esc(i.how)}">${esc(t.copy)}</button></div>`:""}<p>${esc(b.desc)}</p><ul>${b.uses.map(u=>`<li>${esc(u)}</li>`).join("")}</ul></article>`}).join(""):`<p class="empty">${esc(t.none)}</p>`;
+    return `<article class="card pxbox${first?" first":""}"><header><div><div class="grp">${esc(label(i.group))}</div><h3>${esc(b.title||i.title||i.id)}</h3></div><span class="kind k-${k}">${esc((t.one[i.kind]||i.kind).toUpperCase())}</span></header>${first?`<div class="flag">★ ${esc(t.first||"")}</div>`:""}${i.how?`<div class="inv"><code>${esc(i.how)}</code><button data-copy="${esc(i.how)}">${esc(t.copy)}</button></div>`:""}<p>${esc(b.desc)}</p><ul>${b.uses.map(u=>`<li>${esc(u)}</li>`).join("")}</ul></article>`}).join(""):`<p class="empty">${esc(t.none)}</p>`;
 }
 async function copy(text,btn){try{await navigator.clipboard.writeText(text);const o=btn.textContent;btn.textContent=T().copied;setTimeout(()=>btn.textContent=o,1200)}catch(e){}}
 function note(k){$("#dl-note").textContent=T()[k]||k}

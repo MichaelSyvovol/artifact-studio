@@ -99,6 +99,56 @@ def test_page_without_kit_has_no_download_code(project):
     assert not (project / "artifact" / "kit.json").exists()
 
 
+def test_page_without_hero_gets_a_plain_header(project):
+    page, _ = load(project)
+    del page["hero"]
+    for lang in page["langs"]:
+        del page["text"][lang]["heroAlt"]
+    save(project, page)
+    assert ba.main([str(project)]) == 0
+    out = project / "artifact"
+    html = (out / "index.html").read_text(encoding="utf-8")
+    assert '<section class="hero plain">' in html and "<img" not in html and "{{" not in html
+    assert "hero.png" not in {x.name for x in out.iterdir()}
+
+
+def compare(lang, cells=("Fast", "Cheap")):
+    return {"title": "Варіанти" if lang == "uk" else "Options", "head": ["", "A", "B"],
+            "rows": [["Ціна" if lang == "uk" else "Cost", *cells]]}
+
+
+def test_compare_table_is_optional_and_checked_as_text(project):
+    page, _ = load(project)
+    for lang in page["langs"]:
+        page["text"][lang]["compare"] = compare(lang)
+    save(project, page)
+    assert problems(project) == []
+
+
+@pytest.mark.parametrize("change, expected", [
+    (lambda t: t["en"].pop("compare"), "compare is missing in: en"),
+    (lambda t: t["uk"]["compare"].pop("title"), "text.uk.compare: missing title"),
+    (lambda t: t["uk"]["compare"].update(head=["", "A"]), "text.uk.compare: head needs a criterion column and at least two options"),
+    (lambda t: t["en"]["compare"]["rows"][0].pop(), "text.en.compare: row 1 has 2 cells, head has 3"),
+    (lambda t: t["en"]["compare"]["rows"].append(["Risk", "x", "y"]), "compare tables differ in size between languages"),
+    (lambda t: t["en"]["compare"].update(rows=[]), "text.en.compare: no rows"),
+    (lambda t: t["en"].update(compare="table"), "text.en.compare: not an object"),
+])
+def test_compare_table_problems(project, change, expected):
+    page, _ = load(project)
+    for lang in page["langs"]:
+        page["text"][lang]["compare"] = compare(lang)
+    change(page["text"])
+    save(project, page)
+    refused(project, expected)
+
+
+def test_page_with_hero_keeps_the_banner(project):
+    assert ba.main([str(project)]) == 0
+    html = (project / "artifact" / "index.html").read_text(encoding="utf-8")
+    assert '<section class="hero">' in html and '<img id="hero-img" src="hero.png"' in html
+
+
 @pytest.mark.parametrize("mutate, expected", [
     (lambda p, c: c.append(card("alpha")), "duplicate id"),
     (lambda p, c: c.append(card("gamma", group="nope")), "group 'nope'"),
@@ -106,6 +156,7 @@ def test_page_without_kit_has_no_download_code(project):
     (lambda p, c: c[0]["uk"].update(desc="Это ошибка."), "do not exist in Ukrainian"),
     (lambda p, c: c[0]["en"].update(uses=[]), "needs 1-3 uses"),
     (lambda p, c: c[0]["en"].update(desc="x" * 300), "desc longer"),
+    (lambda p, c: c[0]["en"].update(title="Alpha"), "title is missing in: uk"),
     (lambda p, c: p["text"]["en"].pop("lede"), "text.en: missing lede"),
     (lambda p, c: p["text"]["uk"]["groups"].pop("config"), "no label for config"),
     (lambda p, c: p["text"]["en"]["steps"].clear(), "0 entries for 1 steps"),
@@ -122,6 +173,8 @@ def test_page_without_kit_has_no_download_code(project):
     (lambda p, c: p.update(style="../styles/x"), "style: unsafe name"),
     (lambda p, c: p["hero"].update(width='1" onerror="alert(1)'), "hero.width is not a whole number"),
     (lambda p, c: p["hero"].update(height=1.5), "hero.height is not a whole number"),
+    (lambda p, c: p["text"]["en"].pop("heroAlt"), "text.en: missing heroAlt"),
+    (lambda p, c: p.update(hero="hero.png"), "hero is not an object"),
     (lambda p, c: (p.update(langs=['uk" onload="x', "en"]), p["text"].update({'uk" onload="x': p["text"]["uk"]}),
                    [x.update({'uk" onload="x': x["uk"]}) for x in c]), "not a language code"),
 ])
@@ -208,13 +261,13 @@ def test_style_css_cannot_close_the_style_tag(project):
 
 def test_shell_values_are_escaped_and_filled_in_one_pass(project):
     page, _ = load(project)
-    page["text"]["uk"]["title"] = 'Набір "{{HERO_W}}" <b>'
+    page["text"]["uk"]["title"] = 'Набір "{{HERO_IMG}}" <b>'
     page["searchMeta"] = '{{STYLE}}" onfocus="x'
     page["hero"].update(width="640", height=320)
     save(project, page)
     assert ba.main([str(project)]) == 0
     html = (project / "artifact" / "index.html").read_text(encoding="utf-8")
-    assert "<title>Набір &quot;{{HERO_W}}&quot; &lt;b&gt;</title>" in html
+    assert "<title>Набір &quot;{{HERO_IMG}}&quot; &lt;b&gt;</title>" in html
     assert '<meta name="claude:search" content="{{STYLE}}&quot; onfocus=&quot;x">' in html
     assert 'width="640" height="320"' in html and '<html lang="uk">' in html
 
@@ -250,15 +303,50 @@ def test_every_builtin_style_has_css_and_guide():
     for d in styles:
         assert (d / "style.css").is_file() and (d / "style.md").is_file(), d.name
         css = (d / "style.css").read_text(encoding="utf-8")
-        for cls in (".hero", ".over", ".top", ".card", ".kind", ".k-1", ".chips", ".bar", ".step"):
+        for cls in (".hero", ".plain", ".over", ".top", ".card", ".kind", ".k-1", ".chips", ".bar", ".step"):
             assert cls in css, f"{d.name} lacks {cls}"
 
 
-def test_shell_classes_have_rules_in_builtin_styles():
+def builtin_styles():
+    return sorted(d.name for d in (ba.SKILL / "styles").iterdir() if d.is_dir())
+
+
+@pytest.mark.parametrize("style", builtin_styles())
+def test_shell_classes_have_rules_in_builtin_styles(style):
     shell = (ba.SKILL / "assets" / "shell.html").read_text(encoding="utf-8")
     classes = set(re.findall(r'class="([\w-]+)', shell)) - {"cta", "cta2"}
-    css = (ba.SKILL / "styles" / "field-manual" / "style.css").read_text(encoding="utf-8")
+    css = (ba.SKILL / "styles" / style / "style.css").read_text(encoding="utf-8")
     assert {c for c in classes if f".{c}" not in css} == set()
+
+
+def luminance(color):
+    rgb = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    return sum(w * (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4) for w, c in zip((.2126, .7152, .0722), rgb))
+
+
+def contrast(a, b):
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + .05) / (lo + .05)
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_field_notes_tokens_meet_wcag_aa(scheme):
+    css = (ba.SKILL / "styles" / "field-notes" / "style.css").read_text(encoding="utf-8")
+    tokens = {n: pair[scheme == "dark"] for n, *pair in re.findall(r"--([\w-]+):light-dark\((#\w{6}),(#\w{6})\)", css)}
+    text = [(fg, bg) for fg in ("ink", "mute", "accent") for bg in ("bg", "panel", "sunk")] + [("on-accent", "accent"), ("bg", "ink")]
+    marks = [(fg, bg) for fg in ("edge", "focus", *(f"k{n}" for n in range(1, 9))) for bg in ("bg", "panel")]
+    low = {f"{a}/{b}": round(contrast(tokens[a], tokens[b]), 2)
+           for pairs, need in ((text, 4.5), (marks, 3)) for a, b in pairs if contrast(tokens[a], tokens[b]) < need}
+    assert low == {}
+
+
+def test_card_title_can_differ_per_language(project):
+    _, cards = load(project)
+    cards[0]["uk"]["title"], cards[0]["en"]["title"] = "Альфа", "Alpha"
+    save(project, cards=cards)
+    assert problems(project) == []
+    shell = (ba.SKILL / "assets" / "shell.html").read_text(encoding="utf-8")
+    assert "esc(b.title||i.title||i.id)" in shell
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
