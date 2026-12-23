@@ -26,6 +26,8 @@ button[aria-pressed=true]{background:var(--olive);color:#fff8e6}
 .hero .over{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:flex-end;gap:16px;padding:clamp(16px,4vw,48px) max(5vw,16px);background:linear-gradient(90deg,rgba(27,25,21,.86) 0%,rgba(27,25,21,.55) 38%,rgba(27,25,21,0) 62%)}
 .hero h1{color:#f6ead0;font-size:clamp(20px,2.7vw,34px);max-width:13ch;text-shadow:3px 3px 0 #000}
 .hero p{color:#f0e2c4;max-width:44ch;margin:0;font-size:17px;text-shadow:1px 1px 0 #000}
+/* a page without a banner: the title block sits on the charcoal ground */
+.hero.plain{background:#1b1915}.hero.plain .over{position:static;background:none;padding-top:72px}
 .top{position:absolute;z-index:2;top:12px;right:max(5vw,16px);display:flex;gap:8px}
 .dl{display:flex;flex-wrap:wrap;gap:10px}
 .note{font-size:13px;color:#f0e2c4;min-height:1.2em;margin:0}
@@ -35,6 +37,10 @@ button[aria-pressed=true]{background:var(--olive);color:#fff8e6}
 .step pre{background:#141310;color:#e9dcbd;padding:10px 12px;border:2px solid var(--line);margin:10px 0 0;font-size:13px}
 .stats{display:flex;flex-wrap:wrap;gap:12px 28px;margin-top:22px}
 .stats div{font:700 15px "Pixelify Sans",monospace;color:var(--mute)}.stats span{font:16px "Press Start 2P",monospace;color:var(--ink);margin-right:8px}
+/* comparison table: options in columns, criteria in rows; stacked on a phone */
+.cmp{width:100%;table-layout:fixed;border-collapse:collapse;background:var(--panel);border:3px solid var(--line)}
+.cmp th,.cmp td{padding:12px 14px;border:2px solid var(--line);text-align:left;vertical-align:top}.cmp thead{background:var(--chip)}.cmp tr>:first-child{width:18%}
+@media(max-width:640px){.cmp,.cmp tbody,.cmp tr,.cmp th,.cmp td{display:block}.cmp thead{display:none}.cmp th,.cmp td{border:0}.cmp tr>:first-child{width:auto;background:var(--chip)}.cmp td::before{content:attr(data-h);display:block;font-weight:600;color:var(--rust)}}
 /* filter bar */
 .bar{position:sticky;top:0;z-index:5;background:var(--bg);border-block:3px solid var(--line);padding:12px max(5vw,16px)}
 .bar .wrap{display:flex;flex-direction:column;gap:10px}
